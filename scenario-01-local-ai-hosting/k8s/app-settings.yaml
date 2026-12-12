@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-settings
+  namespace: ai-lab
+data:
+  GATEWAY_URL: http://portkey:8787/v1
+  ROUTING_CONFIG_PATH: /etc/ai-lab/routing.json

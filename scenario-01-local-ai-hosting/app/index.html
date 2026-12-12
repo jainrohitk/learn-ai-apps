@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI hosting lab</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; max-width: 760px; margin: 3rem auto; padding: 0 1rem; color: #172033; background: #f5f7fb; }
+    textarea, button { font: inherit; }
+    textarea { box-sizing: border-box; width: 100%; padding: .8rem; margin: .5rem 0; }
+    button { padding: .6rem 1rem; cursor: pointer; }
+    button:disabled { cursor: wait; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: white; padding: 1rem; border: 1px solid #ccd3df; }
+    .badges { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .badge { display: inline-block; padding: .25rem .65rem; border: 1px solid #b5c5e0; border-radius: 999px; background: #e7eefb; font-size: .85rem; overflow-wrap: anywhere; }
+    details { margin: 1rem 0; padding: .8rem; border: 1px solid #ccd3df; border-radius: .5rem; background: white; }
+    summary { cursor: pointer; font-weight: 600; }
+    summary:focus-visible { outline: 2px solid #2557a7; outline-offset: 4px; }
+    #status[data-error="true"] { color: #a01818; }
+  </style>
+</head>
+<body>
+  <h1 id="heading">AI hosting lab</h1>
+  <div class="badges" aria-label="App configuration">
+    <span class="badge">Local CPU lab</span>
+    <span class="badge" id="intent-badge">Intent: checking...</span>
+    <span class="badge" id="model-badge">Expected model: checking...</span>
+  </div>
+  <p>Use synthetic data only. This small model can give incorrect answers.</p>
+  <details>
+    <summary>How routing works</summary>
+    <p id="route">App &rarr; Portkey &rarr; selected LLM</p>
+    <p>Each app sends a fixed intent to Portkey, which selects a local vLLM backend.
+      The expected model above describes configuration, not a live backend health check.
+      The returned model is shown after successful inference. No fallback model is configured.</p>
+  </details>
+  <form id="ask-form">
+    <label for="prompt">Your prompt (up to 1,000 characters)</label>
+    <textarea id="prompt" rows="4" maxlength="1000" required></textarea>
+    <button id="submit" disabled>Ask AI</button>
+  </form>
+  <p id="status" role="status" aria-live="polite">Connecting to app...</p>
+  <section id="result" hidden>
+    <h2>Answer</h2>
+    <p><span class="badge" id="selected-model"></span></p>
+    <pre id="answer"></pre>
+    <details>
+      <summary>Response details: model, token usage, request ID</summary>
+      <pre id="metadata"></pre>
+    </details>
+  </section>
+  <script>
+    const form = document.getElementById("ask-form");
+    const prompt = document.getElementById("prompt");
+    const submit = document.getElementById("submit");
+    const status = document.getElementById("status");
+    const result = document.getElementById("result");
+
+    function showStatus(message, error = false) {
+      status.textContent = message;
+      status.dataset.error = String(error);
+    }
+
+    async function initialize() {
+      try {
+        const response = await fetch("/health");
+        if (!response.ok) throw new Error(`App check failed (HTTP ${response.status}).`);
+        const health = await response.json();
+        const isExplainer = health.app === "concept-explainer";
+        const title = isExplainer ? "Concept Explainer" : "Text Summarizer";
+        document.getElementById("heading").textContent = title;
+        document.title = `${title} | AI hosting lab`;
+        document.getElementById("intent-badge").textContent = `Intent: ${isExplainer ? "explain" : "summarize"}`;
+        document.getElementById("model-badge").textContent = `Expected model: ${isExplainer ? "Qwen2.5-0.5B" : "SmolLM2-360M"}`;
+        document.getElementById("route").textContent = isExplainer
+          ? "Intent: explain -> Portkey -> vLLM -> Qwen2.5-0.5B"
+          : "Intent: summarize -> Portkey -> vLLM -> SmolLM2-360M";
+        prompt.value = isExplainer
+          ? "Explain a Kubernetes Pod in one sentence."
+          : "We increased the API replicas from 2 to 3.";
+        submit.disabled = false;
+        showStatus("App reachable. Send a prompt to test the full AI chain.");
+      } catch (error) {
+        document.getElementById("intent-badge").textContent = "Intent: unavailable";
+        document.getElementById("model-badge").textContent = "Expected model: unavailable";
+        showStatus(`${error.message} Check the port-forward and reload the page.`, true);
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!prompt.value.trim()) {
+        showStatus("Enter a non-empty prompt.", true);
+        return;
+      }
+      submit.disabled = true;
+      result.hidden = true;
+      showStatus("Waiting for the model (up to about two minutes)...");
+      try {
+        const response = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: prompt.value })
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          const requestId = body.request_id ? ` Request ID: ${body.request_id}` : "";
+          throw new Error(`HTTP ${response.status}: ${body.error || response.statusText}.${requestId}`);
+        }
+        document.getElementById("answer").textContent = body.answer;
+        document.getElementById("selected-model").textContent = `Returned model: ${body.model}`;
+        const { answer, ...metadata } = body;
+        document.getElementById("metadata").textContent = JSON.stringify(metadata, null, 2);
+        result.hidden = false;
+        showStatus("Answer received. Check its accuracy before using it.");
+      } catch (error) {
+        showStatus(error.message, true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    initialize();
+  </script>
+</body>
+</html>
