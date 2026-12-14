@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: ai-lab
+data:
+  config.yaml: |
+    model_list:
+      - model_name: fast
+        litellm_params:
+          model: azure/gpt-5.4-nano
+          api_base: https://azure-ai-foundry-rkj.openai.azure.com/
+          api_version: "2025-01-01-preview"
+          api_key: os.environ/FOUNDRY_API_KEY
+          drop_params: true
+      - model_name: capable
+        litellm_params:
+          model: azure/gpt-4o
+          api_base: https://azure-ai-foundry-rkj.openai.azure.com/
+          api_version: "2025-01-01-preview"
+          api_key: os.environ/FOUNDRY_API_KEY
+          drop_params: true
+      - model_name: auto
+        litellm_params:
+          model: auto_router/complexity_router
+          drop_params: true
+          complexity_router_config:
+            tiers:
+              SIMPLE: fast
+              MEDIUM: fast
+              COMPLEX: capable
+              REASONING: capable
+            classifier_type: llm
+            classifier_llm_config:
+              model: fast
+              timeout_ms: 5000
+            classifier_fallback: heuristic
+            return_raw_model_name: true
+          complexity_router_default_model: fast
+
+    litellm_settings:
+      num_retries: 0
+      request_timeout: 90
+
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY

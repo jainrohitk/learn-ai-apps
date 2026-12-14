@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: litellm
+  namespace: ai-lab
+  annotations:
+    azure.workload.identity/client-id: "3c3c589d-0501-48e6-9436-429e1bbc31fb"

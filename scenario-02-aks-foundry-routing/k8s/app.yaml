@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-assistant
+  namespace: ai-lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-assistant
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-assistant
+  template:
+    metadata:
+      labels:
+        app: ai-assistant
+    spec:
+      serviceAccountName: ai-assistant
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: acraiscenario2rkj.azurecr.io/ai-scenario-2-app:1
+          env:
+            - name: GATEWAY_URL
+              value: http://litellm:4000/v1
+            - name: MODEL_ALIAS
+              value: auto
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-gateway-secret
+                  key: gateway-api-key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-assistant
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-assistant
+  ports:
+    - port: 8080
+      targetPort: 8080

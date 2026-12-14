@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Assistant — Gateway-Owned Routing on AKS</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1f2328; background: #f6f8fa; }
+    main { background: #fff; border: 1px solid #d0d7de; border-radius: 10px; padding: 1.5rem; }
+    h1 { margin: 0 0 0.5rem; font-size: 1.35rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+    .badge { font-size: 0.8rem; padding: 0.2rem 0.6rem; border-radius: 999px; background: #ddf4ff; color: #0969da; border: 1px solid #b6e3ff; }
+    .badge.model { background: #dafbe1; color: #1a7f37; border-color: #aceebb; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 110px; padding: 0.75rem; border: 1px solid #d0d7de; border-radius: 6px; font: inherit; }
+    .actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.75rem; flex-wrap: wrap; }
+    button { background: #0969da; color: #fff; border: 0; border-radius: 6px; padding: 0.55rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #eaeef2; color: #24292f; font-weight: 500; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .panel { margin-top: 1rem; padding: 1rem; border-radius: 6px; border: 1px solid #d0d7de; background: #f6f8fa; white-space: pre-wrap; }
+    .error { border-color: #ff8182; background: #ffebe9; color: #cf222e; }
+    details { margin-top: 1rem; font-size: 0.9rem; }
+    pre { overflow-x: auto; background: #f6f8fa; padding: 0.75rem; border-radius: 6px; border: 1px solid #d0d7de; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>AI Assistant (AKS + LiteLLM + Foundry)</h1>
+    <div class="badges">
+      <span class="badge">App sends only prompt (model: auto)</span>
+      <span class="badge">Routing owned by LiteLLM</span>
+      <span id="selectedModelBadge" class="badge model" hidden></span>
+    </div>
+
+    <form id="askForm">
+      <textarea id="prompt" placeholder="Ask a simple or complex question...">What is a Kubernetes ConfigMap in one sentence?</textarea>
+      <div class="actions">
+        <button id="submitBtn" type="submit">Ask AI</button>
+        <button type="button" class="secondary" data-prompt="What is a Kubernetes ConfigMap in one sentence?">Simple example</button>
+        <button type="button" class="secondary" data-prompt="Compare Azure Network Policy vs Cilium for enforcing egress isolation between an app pod and an LLM gateway in AKS, including failure modes and operational trade-offs.">Complex example</button>
+      </div>
+    </form>
+
+    <div id="output" class="panel" hidden></div>
+    <details id="detailsBox" hidden>
+      <summary>Response details</summary>
+      <pre id="detailsJson"></pre>
+    </details>
+  </main>
+
+  <script>
+    const form = document.getElementById("askForm");
+    const promptEl = document.getElementById("prompt");
+    const submitBtn = document.getElementById("submitBtn");
+    const outputEl = document.getElementById("output");
+    const detailsBox = document.getElementById("detailsBox");
+    const detailsJson = document.getElementById("detailsJson");
+    const modelBadge = document.getElementById("selectedModelBadge");
+
+    document.querySelectorAll("button[data-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        promptEl.value = btn.getAttribute("data-prompt");
+      });
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      outputEl.hidden = false;
+      outputEl.className = "panel";
+      outputEl.textContent = "Routing and generating response...";
+      modelBadge.hidden = true;
+      detailsBox.hidden = true;
+
+      try {
+        const res = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: promptEl.value }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          outputEl.className = "panel error";
+          outputEl.textContent = data.error || ("Error " + res.status);
+        } else {
+          outputEl.textContent = data.answer;
+          modelBadge.textContent = "Selected model: " + data.model;
+          modelBadge.hidden = false;
+        }
+        detailsJson.textContent = JSON.stringify(data, null, 2);
+        detailsBox.hidden = false;
+      } catch (err) {
+        outputEl.className = "panel error";
+        outputEl.textContent = "Request failed: " + err.message;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
