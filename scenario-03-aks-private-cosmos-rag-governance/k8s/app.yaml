@@ -1,0 +1,157 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rag-app
+  namespace: ai-lab
+  annotations:
+    azure.workload.identity/client-id: "APP_MI_CLIENT_ID_PLACEHOLDER"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-app-a
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rag-app-a
+  template:
+    metadata:
+      labels:
+        app: rag-app-a
+        role: rag-app
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: rag-app
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: ACR_PLACEHOLDER/ai-scenario-3-app:1
+          env:
+            - name: APP_NAME
+              value: rag-app-a
+            - name: GATEWAY_URL
+              value: http://litellm:4000/v1
+            - name: MODEL_ALIAS
+              value: auto
+            - name: EMBED_ALIAS
+              value: embed
+            - name: COSMOS_ENDPOINT
+              value: "COSMOS_ENDPOINT_PLACEHOLDER"
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-a-gateway-secret
+                  key: gateway-api-key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-app-a
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: rag-app-a
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-app-b
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rag-app-b
+  template:
+    metadata:
+      labels:
+        app: rag-app-b
+        role: rag-app
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: rag-app
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: ACR_PLACEHOLDER/ai-scenario-3-app:1
+          env:
+            - name: APP_NAME
+              value: rag-app-b
+            - name: GATEWAY_URL
+              value: http://litellm:4000/v1
+            - name: MODEL_ALIAS
+              value: auto
+            - name: EMBED_ALIAS
+              value: embed
+            - name: COSMOS_ENDPOINT
+              value: "COSMOS_ENDPOINT_PLACEHOLDER"
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-b-gateway-secret
+                  key: gateway-api-key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-app-b
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: rag-app-b
+  ports:
+    - port: 8080
+      targetPort: 8080
