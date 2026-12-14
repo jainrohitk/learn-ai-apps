@@ -99,6 +99,24 @@ Private Link** inside a single VNet (`10.20.0.0/16`):
 - App backend proxies Server-Sent Events (SSE) from LiteLLM to the browser so Time-to-First-Token (**TTFT**) is visible immediately.
 - Expose LiteLLM Prometheus metrics (per-key spend, token counts, `cached_tokens`, TTFT, upstream `429`/error rates) without logging prompt or document bodies.
 
+### 6. LiteLLM Admin UI (`/ui`)
+Because Scenario 3 runs LiteLLM in **stateful mode with PostgreSQL**, the built-in
+Admin UI is enabled at `/ui` on the gateway service (`ClusterIP` only, never
+exposed publicly). You can use it to inspect and manage:
+- **Virtual Keys:** view `rag-app-a` and `rag-app-b` keys, `rpm_limit`, `max_budget`, allowed models (`auto`, `embed`), and live spend.
+- **Usage & Spend Logs:** per-request token counts, cost, status, and which Foundry deployment (`eastus` vs. `swedencentral`) served each call.
+- **Models & Auto Router:** view the pooled `fast`, `capable`, and `embed` deployments and test routing.
+
+To open it locally via loopback port-forward:
+```powershell
+# Print the admin password (LITELLM_MASTER_KEY)
+$b64 = kubectl --context aks-ai-scenario-3 -n ai-lab get secret litellm-db-secret -o jsonpath='{.data.litellm-master-key}'
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+
+# Port-forward LiteLLM and open http://127.0.0.1:4000/ui (username: admin)
+kubectl --context aks-ai-scenario-3 -n ai-lab port-forward --address 127.0.0.1 service/litellm 4000:4000
+```
+
 ## Acceptance Criteria for Implementation
 
 1. `nslookup` from an AKS pod resolves Foundry and Cosmos DB hostnames to `10.20.x.x` private IPs.
