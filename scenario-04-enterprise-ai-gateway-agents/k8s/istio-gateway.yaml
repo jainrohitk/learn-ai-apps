@@ -1,0 +1,94 @@
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default-strict-mtls
+  namespace: ai-lab
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: models-only-from-litellm-or-mcp
+  namespace: ai-lab
+spec:
+  selector:
+    matchLabels:
+      role: model
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/ai-lab/sa/litellm"
+              - "cluster.local/ns/ai-lab/sa/mcp-server"
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: ai-platform-gateway
+  namespace: ai-lab
+spec:
+  selector:
+    app: aks-istio-ingressgateway-external
+  servers:
+    - port:
+        number: 443
+        name: https
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: ai-platform-tls
+      hosts:
+        - "*"
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - "*"
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: ai-platform-routes
+  namespace: ai-lab
+spec:
+  hosts:
+    - "*"
+  gateways:
+    - ai-platform-gateway
+  http:
+    - match:
+        - uri:
+            prefix: /grafana
+      route:
+        - destination:
+            host: grafana
+            port:
+              number: 3000
+    - match:
+        - uri:
+            prefix: /jaeger
+      route:
+        - destination:
+            host: jaeger
+            port:
+              number: 16686
+    - match:
+        - uri:
+            prefix: /litellm
+      route:
+        - destination:
+            host: litellm
+            port:
+              number: 4000
+    - match:
+        - uri:
+            prefix: /
+      route:
+        - destination:
+            host: planner-agent
+            port:
+              number: 8080

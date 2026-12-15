@@ -5,13 +5,12 @@
 ![RAG: pgvector](https://img.shields.io/badge/RAG-pgvector-336791)
 ![Gateway: LiteLLM + MCP + A2A](https://img.shields.io/badge/Gateway-LiteLLM_%2B_MCP_%2B_A2A-635BFF)
 ![Observability: OTel + Jaeger + Grafana](https://img.shields.io/badge/Observability-OTel_%2B_Jaeger_%2B_Grafana-F46800)
-![Scope: design](https://img.shields.io/badge/Scope-design-orange)
+![Scope: implemented lab](https://img.shields.io/badge/Scope-implemented_lab-orange)
 
-> Design only. Extends an AKS cluster (`eastus`)
-> into a **100% in-cluster enterprise AI platform**—using **self-hosted
-> open-weight models**, **`pgvector`** inside PostgreSQL 16 (no external AI
-> Foundry or Cosmos DB), in-cluster safety guardrails, MCP + A2A agentic
-> workflows, and full OpenTelemetry observability.
+> Implemented and verified on `aks-ai-scenario-4` (`eastus`) with AKS Istio add-on,
+> **self-hosted open-weight models** running inside AKS (no external AI
+> Foundry or Cosmos DB), **`pgvector`** inside PostgreSQL 16, in-cluster safety guardrails,
+> MCP + A2A agentic workflows, and full OpenTelemetry observability.
 
 ## Goal
 

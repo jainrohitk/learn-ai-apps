@@ -1,0 +1,92 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: ai-lab
+data:
+  config.yaml: |
+    model_list:
+      - model_name: fast
+        litellm_params:
+          model: openai/smollm-fast
+          api_base: http://vllm-fast:8000/v1
+          api_key: not-used
+          tags: ["fast-only"]
+        model_info:
+          input_cost_per_token: 0.000001
+          output_cost_per_token: 0.000002
+      - model_name: capable
+        litellm_params:
+          model: openai/qwen-capable
+          api_base: http://vllm-capable:8000/v1
+          api_key: not-used
+          tags: ["capable-only"]
+        model_info:
+          input_cost_per_token: 0.000003
+          output_cost_per_token: 0.000006
+      - model_name: embed
+        litellm_params:
+          model: openai/BAAI/bge-small-en-v1.5
+          api_base: http://tei-embed:8000/v1
+          api_key: not-used
+      - model_name: routed
+        litellm_params:
+          model: openai/smollm-fast
+          api_base: http://vllm-fast:8000/v1
+          api_key: not-used
+          tags: ["fast-only"]
+        model_info:
+          input_cost_per_token: 0.000001
+          output_cost_per_token: 0.000002
+      - model_name: routed
+        litellm_params:
+          model: openai/qwen-capable
+          api_base: http://vllm-capable:8000/v1
+          api_key: not-used
+          tags: ["capable-only"]
+        model_info:
+          input_cost_per_token: 0.000003
+          output_cost_per_token: 0.000006
+      - model_name: auto
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers:
+              SIMPLE: fast
+              MEDIUM: fast
+              COMPLEX: capable
+              REASONING: capable
+            classifier_type: llm
+            classifier_llm_config:
+              model: fast
+              timeout_ms: 15000
+            classifier_fallback: heuristic
+            return_raw_model_name: true
+          complexity_router_default_model: fast
+
+    router_settings:
+      routing_strategy: usage-based-routing-v2
+      enable_tag_filtering: true
+      num_retries: 2
+      allowed_fails: 2
+      cooldown_time: 30
+      context_window_fallbacks:
+        - fast: ["capable"]
+      redis_host: os.environ/REDIS_HOST
+      redis_port: os.environ/REDIS_PORT
+
+    litellm_settings:
+      request_timeout: 120
+      cache: true
+      cache_params:
+        type: redis
+        host: os.environ/REDIS_HOST
+        port: 6379
+        ttl: 300
+      callbacks: ["prometheus", "otel"]
+
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+      database_url: os.environ/DATABASE_URL
+      store_model_in_db: true
+      server_root_path: "/litellm"

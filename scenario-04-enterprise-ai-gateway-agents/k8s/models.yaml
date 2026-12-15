@@ -1,0 +1,287 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen-cache
+  namespace: ai-lab
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: smollm-cache
+  namespace: ai-lab
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-capable
+  namespace: ai-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: vllm-capable
+      role: model
+  template:
+    metadata:
+      labels:
+        app: vllm-capable
+        role: model
+    spec:
+      enableServiceLinks: false
+      nodeSelector:
+        agentpool: modelpool
+      tolerations:
+        - key: sku
+          operator: Equal
+          value: model
+          effect: NoSchedule
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
+          args:
+            - Qwen/Qwen2.5-0.5B-Instruct
+            - --revision=7ae557604adf67be50417f59c2c2f167def9a775
+            - --served-model-name=qwen-capable
+            - --dtype=bfloat16
+            - --max-model-len=1024
+            - --max-num-seqs=2
+            - --max-num-batched-tokens=1024
+            - --enforce-eager
+            - --generation-config=vllm
+            - --port=8000
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "1"
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: nobind
+            - name: OMP_NUM_THREADS
+              value: "3"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: HF_HOME
+              value: /models
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "3"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 6Gi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+          volumeMounts:
+            - name: cache
+              mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: qwen-cache
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-capable
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: vllm-capable
+  ports:
+    - name: http-vllm
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-fast
+  namespace: ai-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: vllm-fast
+      role: model
+  template:
+    metadata:
+      labels:
+        app: vllm-fast
+        role: model
+    spec:
+      enableServiceLinks: false
+      nodeSelector:
+        agentpool: modelpool
+      tolerations:
+        - key: sku
+          operator: Equal
+          value: model
+          effect: NoSchedule
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
+          args:
+            - HuggingFaceTB/SmolLM2-360M-Instruct
+            - --revision=a10cc1512eabd3dde888204e902eca88bddb4951
+            - --served-model-name=smollm-fast
+            - --dtype=bfloat16
+            - --max-model-len=1024
+            - --max-num-seqs=2
+            - --max-num-batched-tokens=1024
+            - --enforce-eager
+            - --generation-config=vllm
+            - --port=8000
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "1"
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: nobind
+            - name: OMP_NUM_THREADS
+              value: "2"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: HF_HOME
+              value: /models
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "2"
+              memory: 3Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+          volumeMounts:
+            - name: cache
+              mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: smollm-cache
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-fast
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: vllm-fast
+  ports:
+    - name: http-vllm
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tei-embed
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tei-embed
+      role: model
+  template:
+    metadata:
+      labels:
+        app: tei-embed
+        role: model
+    spec:
+      nodeSelector:
+        agentpool: modelpool
+      tolerations:
+        - key: sku
+          operator: Equal
+          value: model
+          effect: NoSchedule
+      containers:
+        - name: tei
+          image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.6
+          args:
+            - "--model-id"
+            - "BAAI/bge-small-en-v1.5"
+            - "--port"
+            - "8000"
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tei-embed
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: tei-embed
+  ports:
+    - name: http-tei
+      port: 8000
+      targetPort: 8000

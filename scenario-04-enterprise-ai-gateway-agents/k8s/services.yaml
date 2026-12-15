@@ -1,0 +1,285 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guardrail
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: guardrail
+  template:
+    metadata:
+      labels:
+        app: guardrail
+    spec:
+      containers:
+        - name: guardrail
+          image: ACR_PLACEHOLDER/ai-s4-guardrail:1
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guardrail
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: guardrail
+  ports:
+    - name: http-guardrail
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-server
+  namespace: ai-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mcp-pod-reader
+  namespace: ai-lab
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mcp-pod-reader-binding
+  namespace: ai-lab
+subjects:
+  - kind: ServiceAccount
+    name: mcp-server
+    namespace: ai-lab
+roleRef:
+  kind: Role
+  name: mcp-pod-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-server
+  template:
+    metadata:
+      labels:
+        app: mcp-server
+    spec:
+      serviceAccountName: mcp-server
+      containers:
+        - name: mcp
+          image: ACR_PLACEHOLDER/ai-s4-mcp:1
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-db-secret
+                  key: database-url
+            - name: EMBED_URL
+              value: http://tei-embed:8000/v1/embeddings
+            - name: EMBED_MODEL
+              value: BAAI/bge-small-en-v1.5
+            - name: POD_NAMESPACE
+              value: ai-lab
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: mcp-server
+  ports:
+    - name: http-mcp
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: planner-agent
+  namespace: ai-lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: planner-agent
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: planner-agent
+      role: agent
+  template:
+    metadata:
+      labels:
+        app: planner-agent
+        role: agent
+    spec:
+      serviceAccountName: planner-agent
+      containers:
+        - name: agent
+          image: ACR_PLACEHOLDER/ai-s4-agents:2
+          imagePullPolicy: Always
+          env:
+            - name: AGENT_ROLE
+              value: planner
+            - name: TEAM_ID
+              value: team-platform
+            - name: GATEWAY_URL
+              value: http://litellm:4000/v1
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: team-a-key-secret
+                  key: api-key
+            - name: GUARDRAIL_URL
+              value: http://guardrail:8080
+            - name: MCP_URL
+              value: http://mcp-server:8080
+            - name: SPECIALIST_URL
+              value: http://specialist-agent:8080
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: http://otel-collector:4318/v1/traces
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: planner-agent
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: planner-agent
+  ports:
+    - name: http-agent
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: specialist-agent
+  namespace: ai-lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: specialist-agent
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: specialist-agent
+      role: agent
+  template:
+    metadata:
+      labels:
+        app: specialist-agent
+        role: agent
+    spec:
+      serviceAccountName: specialist-agent
+      containers:
+        - name: agent
+          image: ACR_PLACEHOLDER/ai-s4-agents:2
+          imagePullPolicy: Always
+          env:
+            - name: AGENT_ROLE
+              value: specialist
+            - name: TEAM_ID
+              value: team-research
+            - name: GATEWAY_URL
+              value: http://litellm:4000/v1
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: team-b-key-secret
+                  key: api-key
+            - name: GUARDRAIL_URL
+              value: http://guardrail:8080
+            - name: MCP_URL
+              value: http://mcp-server:8080
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: http://otel-collector:4318/v1/traces
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: specialist-agent
+  namespace: ai-lab
+spec:
+  type: ClusterIP
+  selector:
+    app: specialist-agent
+  ports:
+    - name: http-agent
+      port: 8080
+      targetPort: 8080
+
