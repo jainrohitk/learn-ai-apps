@@ -1,34 +1,37 @@
-# Scenario 4: Enterprise AI Gateway, Self-Hosted Open-Weight Models, Agents (MCP + A2A) & Observability
+# Scenario 4: 100% In-Cluster Enterprise AI Platform (Open-Weight Models, pgvector, Agents & Observability)
 
 > Design only. Extends the Scenario 3 AKS cluster (`aks-ai-scenario-3`, `eastus`)
-> with **self-hosted open-weight models** running inside AKS (no external AI
-> Foundry APIs), enterprise gateway governance, in-cluster safety guardrails,
-> MCP + A2A agentic workflows, and full OpenTelemetry observability.
+> into a **100% in-cluster enterprise AI platform**—using **self-hosted
+> open-weight models**, **`pgvector`** inside PostgreSQL 16 (no external AI
+> Foundry or Cosmos DB), in-cluster safety guardrails, MCP + A2A agentic
+> workflows, and full OpenTelemetry observability.
 
 ## Goal
 
-Build a **100% self-contained enterprise AI platform inside AKS** where even
-LLM inference, embeddings, and safety guardrails run on **open-weight models**
-in your own cluster—combining:
+Run the entire AI stack inside AKS on CPU nodes:
 1. **Self-hosted open-weight inference:** `vLLM` (CPU) serving **Qwen2.5** and
    **SmolLM2**, plus an in-cluster **embeddings** server (`bge-small-en-v1.5`)
    backed by Azure Disk PVCs.
-2. **End-to-end observability:** OpenTelemetry distributed traces (**Jaeger**),
+2. **In-cluster Vector DB (`pgvector`):** Reuse PostgreSQL 16 (`pgvector/pgvector:pg16`)
+   for **both** LiteLLM governance (keys, budgets, audit logs) and **RAG vector
+   search** (HNSW index, 384d).
+3. **End-to-end observability:** OpenTelemetry distributed traces (**Jaeger**),
    **Prometheus + Grafana** metrics (TTFT, tokens/sec, vLLM queue depth, agent
    steps, guardrail blocks), and structured **audit logs**.
-3. **In-cluster guardrails & safety:** Pre-call/post-call **Prompt Injection
+4. **In-cluster guardrails & safety:** Pre-call/post-call **Prompt Injection
    detection**, **PII redaction** (Presidio / regex), and **toxicity/content
-   filtering**—zero external AI safety APIs.
-4. **MCP Gateway & A2A:** An internal **Model Context Protocol (MCP)** tool server
+   filtering**.
+5. **MCP Gateway & A2A:** An internal **Model Context Protocol (MCP)** tool server
    governed by LiteLLM, plus **Agent-to-Agent (A2A)** collaboration with unified
    trace/cost correlation.
-5. **Policies, Teams & Tag-Based Routing:** Multi-team budgets (`30d` resets),
+6. **Policies, Teams & Tag-Based Routing:** Multi-team budgets (`30d` resets),
    per-team model/tool allowlists, and **tag-based routing** (`fast-only`,
-   `capable-only`, `strict-pii`).
+   `capable-only`).
 
 | Area | Scenario 3 | Scenario 4 |
 | --- | --- | --- |
 | Models | Managed Foundry (`gpt-5.4-nano`, `gpt-4o`, `text-embedding-3-small`) | **Self-hosted open-weight models in AKS** (**Qwen2.5**, **SmolLM2**, **BGE-small**) |
+| Vector DB | Azure Cosmos DB (Private Endpoint) | **In-cluster `pgvector` (`pgvector/pgvector:pg16`)** |
 | Callers | 2 static RAG apps | **Planner + Specialist Agents (A2A)** across **2 Teams** |
 | Tooling | Direct app-to-Cosmos RAG | **MCP Server behind LiteLLM MCP Gateway** |
 | Routing | Complexity + multi-region pool | **Tag-based model/policy routing** + `context_window_fallbacks` |
@@ -38,7 +41,7 @@ in your own cluster—combining:
 
 ## Architecture
 
-![Scenario 4 Architecture: Self-Hosted Open-Weight Models, Agents, Guardrails & Observability](architecture.png)
+![Scenario 4 Architecture: 100% In-Cluster Open-Weight Models, pgvector, Agents & Observability](architecture.png)
 
 ```text
 Browser (port-forward)
@@ -59,29 +62,31 @@ Triage / Planner Agent (Team A Key) -- A2A (shared trace_id) --> Specialist RAG 
        |                              |                      |
        v                              v                      v
  OTel Collector                Internal MCP Server    Model Node Pool (AKS)
-  |-- Jaeger (Traces)           |-- cosmos_rag         |-- vllm-capable (Qwen2.5-1.5B)
+  |-- Jaeger (Traces)           |-- pgvector_rag       |-- vllm-capable (Qwen2.5-1.5B)
   |-- Prometheus + Grafana      |-- cluster_health     |-- vllm-fast (SmolLM2-360M)
   |-- Audit Logs (PostgreSQL)   |-- spend_summary      |-- tei-embed (bge-small-en-v1.5)
                                       |
                                       v
-                             PE: Cosmos DB (eastus2, Serverless + DiskANN)
+                        PostgreSQL 16 + pgvector (4Gi PVC)
 ```
 
 ## Four Core Pillars
 
-### 1. Self-Hosted Open-Weight Models on AKS (Zero External LLM APIs)
+### 1. Self-Hosted Open-Weight Models & `pgvector` on AKS
 - **Dedicated CPU Model Node Pool:** `aks-ai-scenario-3` currently runs two
-  `Standard_D2s_v3` nodes (2 vCPUs / ~7.3 GiB allocatable each). To host
-  open-weight models alongside observability and agents, add a dedicated user
-  node pool (e.g., `1–2 × Standard_D8s_v3`, 8 vCPUs / 32 GiB RAM) tainted for
-  model workloads.
+  `Standard_D2s_v3` nodes (2 vCPUs / ~7.3 GiB allocatable each), and the
+  subscription has 0 quota for modern CUDA GPU VMs (`H100`, `H200`, `A100`, `T4`).
+  Add a dedicated CPU user node pool (e.g., `1–2 × Standard_D8s_v3`, 8 vCPUs /
+  32 GiB RAM) tainted for model workloads.
 - **Open-weight model lineup (Apache-2.0 / MIT):**
   - `capable`: **`Qwen/Qwen2.5-1.5B-Instruct`** (or `Qwen2.5-0.5B-Instruct` for
     lighter RAM) on `vLLM` CPU.
   - `fast`: **`HuggingFaceTB/SmolLM2-360M-Instruct`** on `vLLM` CPU.
   - `embed`: **`BAAI/bge-small-en-v1.5`** (384d) on Hugging Face Text
-    Embeddings Inference (`TEI`) or `vLLM`—note that switching from 1536d
-    Foundry embeddings to 384d uses a dedicated `chunks_384` Cosmos DB container.
+    Embeddings Inference (`TEI`) or `vLLM`.
+- **`pgvector` (`pgvector/pgvector:pg16`):** Replaces plain `postgres:16-alpine`
+  so the same PostgreSQL service stores **both** LiteLLM governance tables and a
+  `rag_chunks` table with a 384-dimension HNSW vector index.
 - **Model cache & isolation:** Each model Pod mounts an Azure Disk PVC to cache
   weights across restarts, sets `enableServiceLinks: false`, and is protected by
   `NetworkPolicy` so agents **cannot** bypass LiteLLM to hit `vllm-*` directly.
@@ -114,7 +119,7 @@ Triage / Planner Agent (Team A Key) -- A2A (shared trace_id) --> Specialist RAG 
 
 ### 4. MCP Gateway, A2A, Teams & Tag-Based Routing
 - **Internal MCP Server (`mcp-infra-tools`):**
-  - Exposes `cosmos_rag_search` (queries Cosmos DB over `pe-cosmos-s3`),
+  - Exposes `pgvector_rag_search` (queries `rag_chunks` in PostgreSQL),
     `cluster_health_summary`, and `spend_summary` behind **LiteLLM's MCP Gateway**
     with per-key tool allowlists and OTel tracing.
 - **A2A Multi-Agent Workflow:**
@@ -129,12 +134,12 @@ Triage / Planner Agent (Team A Key) -- A2A (shared trace_id) --> Specialist RAG 
 
 ## Acceptance Criteria for Implementation
 
-1. **Zero External LLM Calls:** All chat completions, embeddings, and guardrails
-   run inside `aks-ai-scenario-3` on open-weight models (`Qwen2.5`, `SmolLM2`,
-   `bge-small-en-v1.5`), while Cosmos DB remains private via `pe-cosmos-s3`.
+1. **100% In-Cluster Execution:** All chat completions, embeddings, vector
+   search (`pgvector`), and guardrails run inside `aks-ai-scenario-3` with zero
+   external LLM or vector DB APIs.
 2. **End-to-End OTel Trace:** One prompt to the Planner Agent produces a single
    Jaeger trace spanning Planner → A2A → Specialist Agent → LiteLLM → Guardrail →
-   MCP Tool → vLLM.
+   MCP Tool → `pgvector` / vLLM.
 3. **Grafana Dashboards:** Panels display LiteLLM TTFT, per-team spend,
    guardrail blocks, MCP tool latency, and **vLLM KV-cache / queue metrics**.
 4. **Prompt Injection & PII Guardrails:** Jailbreak prompts are blocked
