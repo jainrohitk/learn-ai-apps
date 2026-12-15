@@ -47,26 +47,30 @@ Run the entire AI stack inside AKS on CPU nodes:
 Browser (port-forward)
    |
    v
-Triage / Planner Agent (Team A Key) -- A2A (shared trace_id) --> Specialist RAG Agent (Team B Key)
-   |                                                                    |
-   +----------------------------------+---------------------------------+
-                                      |
-                                      v
-                    LiteLLM Enterprise Gateway (HPA 2-5 Pods)
-                      |-- 1. Guardrails: In-Cluster Prompt Injection + PII Redact
-                      |-- 2. Policy: Team Budget + Model/Tool Allowlist + Audit Log
-                      |-- 3. Router: Tag-Based Routing + Auto Router + Fallbacks
-                      |-- 4. MCP Gateway: Tool Auth + Execution Tracing
-                      |
-       +--------------+---------------+----------------------+
-       |                              |                      |
-       v                              v                      v
- OTel Collector                Internal MCP Server    Model Node Pool (AKS)
-  |-- Jaeger (Traces)           |-- pgvector_rag       |-- vllm-capable (Qwen2.5-1.5B)
-  |-- Prometheus + Grafana      |-- cluster_health     |-- vllm-fast (SmolLM2-360M)
-  |-- Audit Logs (PostgreSQL)   |-- spend_summary      |-- tei-embed (bge-small-en-v1.5)
-                                      |
-                                      v
+[System Node Pool]  CoreDNS, metrics-server, Azure CNI (CriticalAddonsOnly)
+
+[User Node Pool: Apps, Gateway, Data & Observability]
+   Triage / Planner Agent (Team A) -- A2A (traceparent) --> Specialist RAG Agent (Team B)
+      |                                                           |
+      +-----------------------------+-----------------------------+
+                                    |
+                                    v
+                  LiteLLM Enterprise Gateway (HPA 2-5 Pods)
+                    |-- 1. Guardrails: In-Cluster Prompt Injection + PII Redact
+                    |-- 2. Policy: Team Budget + Model/Tool Allowlist + Audit Log
+                    |-- 3. Router: Tag-Based Routing + Auto Router + Fallbacks
+                    |-- 4. MCP Gateway: Tool Auth + Execution Tracing
+                    |
+     +--------------+---------------+-----------------------+
+     |                              |                       |
+     v                              v                       v
+OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_D8s_v3]
+  |-- traces --> Jaeger        |-- pgvector_rag        |-- vllm-capable (Qwen2.5-1.5B)
+  |-- metrics -> Prometheus    |-- cluster_health      |-- vllm-fast (SmolLM2-360M)
+                   |           |-- spend_summary       |-- tei-embed (bge-small-en-v1.5)
+                   v                 |                 |-- in-cluster guardrail service
+                Grafana <------------+                      (Presidio + Injection Shield)
+          (also queries Jaeger)      v
                         PostgreSQL 16 + pgvector (4Gi PVC)
 ```
 
