@@ -1,7 +1,10 @@
 # Scenario 3: Private-Network AI Platform on AKS (Governance, Keyless Auth, RAG & Streaming)
 
-> Design only. No Azure resources have been provisioned and no runtime behavior
-> has been validated.
+![Hosting: AKS + Private Link](https://img.shields.io/badge/Hosting-AKS_Private_Link-326CE5)
+![Models: Multi--Region Foundry](https://img.shields.io/badge/Models-Multi--Region_Foundry-0078D4)
+![RAG: Cosmos DB Vector](https://img.shields.io/badge/RAG-Cosmos_DB_Vector-00897B)
+![Gateway: LiteLLM + PG + Redis](https://img.shields.io/badge/Gateway-LiteLLM_%2B_PG_%2B_Redis-635BFF)
+![Auth: Keyless Entra ID](https://img.shields.io/badge/Auth-Keyless_Entra_ID-1a7f37)
 
 ## Goal
 

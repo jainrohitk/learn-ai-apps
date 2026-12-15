@@ -1,7 +1,10 @@
 # Scenario 2: One App, Gateway-Owned Routing on AKS
 
-> Design only. No Azure resources have been provisioned and no runtime behavior
-> has been validated.
+![Hosting: AKS](https://img.shields.io/badge/Hosting-AKS-326CE5)
+![Models: AI Foundry](https://img.shields.io/badge/Models-AI_Foundry-0078D4)
+![Gateway: LiteLLM](https://img.shields.io/badge/Gateway-LiteLLM-635BFF)
+![Auth: Key Vault + Workload Identity](https://img.shields.io/badge/Auth-Workload_Identity-1a7f37)
+![Scope: implemented lab](https://img.shields.io/badge/Scope-implemented_lab-orange)
 
 ## Goal
 

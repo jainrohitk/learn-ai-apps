@@ -1,6 +1,13 @@
 # Scenario 4: 100% In-Cluster Enterprise AI Platform (Open-Weight Models, pgvector, Agents & Observability)
 
-> Design only. Extends the Scenario 3 AKS cluster (`aks-ai-scenario-3`, `eastus`)
+![Hosting: AKS + Istio](https://img.shields.io/badge/Hosting-AKS_%2B_Istio-326CE5)
+![Models: open-weight (vLLM CPU)](https://img.shields.io/badge/Models-open--weight_(vLLM_CPU)-1a7f37)
+![RAG: pgvector](https://img.shields.io/badge/RAG-pgvector-336791)
+![Gateway: LiteLLM + MCP + A2A](https://img.shields.io/badge/Gateway-LiteLLM_%2B_MCP_%2B_A2A-635BFF)
+![Observability: OTel + Jaeger + Grafana](https://img.shields.io/badge/Observability-OTel_%2B_Jaeger_%2B_Grafana-F46800)
+![Scope: design](https://img.shields.io/badge/Scope-design-orange)
+
+> Design only. Extends an AKS cluster (`eastus`)
 > into a **100% in-cluster enterprise AI platform**—using **self-hosted
 > open-weight models**, **`pgvector`** inside PostgreSQL 16 (no external AI
 > Foundry or Cosmos DB), in-cluster safety guardrails, MCP + A2A agentic
