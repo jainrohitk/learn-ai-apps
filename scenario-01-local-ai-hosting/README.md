@@ -1,14 +1,17 @@
 # Scenario 1: Two Apps, Intent-Based LLM Routing
 
 ![Hosting: local kind](https://img.shields.io/badge/Hosting-local_kind-326CE5)
+![Models: open-weight](https://img.shields.io/badge/Models-open--weight-1a7f37)
 ![Inference: CPU only](https://img.shields.io/badge/Inference-CPU_only-555555)
 ![Gateway: Portkey](https://img.shields.io/badge/Gateway-Portkey-635BFF)
 ![Scope: learning lab](https://img.shields.io/badge/Scope-learning_lab-orange)
 
-Run a local AI hosting lab in kind. Two apps use different instructions and
-models: **Concept Explainer** explains infrastructure concepts using Qwen;
-**Text Summarizer** summarizes changes using SmolLM2. Portkey chooses the backend.
-No Azure subscription or paid model API is required.
+Run a local AI hosting lab in `kind` using **self-hosted open-weight models**
+(`Qwen/Qwen2.5-0.5B-Instruct` and `HuggingFaceTB/SmolLM2-360M-Instruct`). Two apps
+use different instructions and models: **Concept Explainer** explains
+infrastructure concepts using Qwen; **Text Summarizer** summarizes changes using
+SmolLM2. Portkey chooses the backend. No Azure subscription or paid model API is
+required.
 
 ## Architecture
 
