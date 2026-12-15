@@ -44,13 +44,16 @@ Run the entire AI stack inside AKS on CPU nodes:
 ![Scenario 4 Architecture: 100% In-Cluster Open-Weight Models, pgvector, Agents & Observability](architecture.png)
 
 ```text
-Browser (port-forward)
-   |
-   v
+Browser -- HTTPS (TLS) --> NGINX Ingress Controller (Azure LoadBalancer)
+                              |-- /         --> Triage / Planner Agent
+                              |-- /grafana  --> Grafana (Single Unified UI)
+                              |-- /jaeger   --> Jaeger UI
+                              |-- /litellm  --> LiteLLM Admin UI
+
 [System Node Pool]  CoreDNS, metrics-server, Azure CNI (CriticalAddonsOnly)
 
 [User Node Pool: Apps, Gateway, Data & Observability]
-   Triage / Planner Agent (Team A) -- A2A (traceparent) --> Specialist RAG Agent (Team B)
+   Triage / Planner Agent (Team A: $20/30d) -- A2A --> Specialist RAG Agent (Team B: $5/30d)
       |                                                           |
       +-----------------------------+-----------------------------+
                                     |
@@ -59,19 +62,19 @@ Browser (port-forward)
                     |-- 1. Guardrails: In-Cluster Prompt Injection + PII Redact
                     |-- 2. Policy: Team Budget + Model/Tool Allowlist + Audit Log
                     |-- 3. Router: Tag-Based Routing + Auto Router + Fallbacks
-                    |-- 4. MCP Gateway: Tool Auth + Execution Tracing
+                    |-- 4. MCP Gateway: Auth & Audit for 3 Tools
                     |
      +--------------+---------------+-----------------------+
      |                              |                       |
      v                              v                       v
 OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_D8s_v3]
-  |-- traces --> Jaeger        |-- pgvector_rag        |-- vllm-capable (Qwen2.5-1.5B)
-  |-- metrics -> Prometheus    |-- cluster_health      |-- vllm-fast (SmolLM2-360M)
-                   |           |-- spend_summary       |-- tei-embed (bge-small-en-v1.5)
-                   v                 |                 |-- in-cluster guardrail service
-                Grafana <------------+                      (Presidio + Injection Shield)
-          (also queries Jaeger)      v
-                        PostgreSQL 16 + pgvector (4Gi PVC)
+  |-- traces --> Jaeger        (3 Tools)               |-- vllm-capable (Qwen2.5-1.5B)
+  |-- metrics -> Prometheus    |-- pgvector_rag_search |-- vllm-fast (SmolLM2-360M)
+        |            |         |-- cluster_health_sum  |-- tei-embed (bge-small-en-v1.5)
+        +-----+------+         |-- spend_summary       |-- in-cluster guardrail service
+              v                      |                      (Presidio + Injection Shield)
+           Grafana                   v
+    (Single Unified UI)    PostgreSQL 16 + pgvector (4Gi PVC)
 ```
 
 ## Four Core Pillars
@@ -86,8 +89,11 @@ OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_
   - `capable`: **`Qwen/Qwen2.5-1.5B-Instruct`** (or `Qwen2.5-0.5B-Instruct` for
     lighter RAM) on `vLLM` CPU.
   - `fast`: **`HuggingFaceTB/SmolLM2-360M-Instruct`** on `vLLM` CPU.
-  - `embed`: **`BAAI/bge-small-en-v1.5`** (384d) on Hugging Face Text
-    Embeddings Inference (`TEI`) or `vLLM`.
+  - `embed`: **`BAAI/bge-small-en-v1.5`** — a lightweight, MIT-licensed open-weight
+    **text embedding model** (~33M parameters, ~130 MB) that converts text
+    chunks and user queries into **384-dimensional vectors** for `pgvector`
+    similarity search, running fast on CPU via Hugging Face Text Embeddings
+    Inference (`TEI`) or `vLLM`.
 - **`pgvector` (`pgvector/pgvector:pg16`):** Replaces plain `postgres:16-alpine`
   so the same PostgreSQL service stores **both** LiteLLM governance tables and a
   `rag_chunks` table with a 384-dimension HNSW vector index.
@@ -112,29 +118,49 @@ OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_
     calls, token usage) in **PostgreSQL**.
 
 ### 3. In-Cluster Guardrails, Prompt Injection & Content Safety
-- **Pre-Call PII Redaction & Prompt Injection Shield:**
-  - Run an in-cluster guardrail service (e.g., **Microsoft Presidio** / regex
-    PII masking + open-weight prompt-injection/toxicity classifier) as a
-    `pre_call` and `post_call` LiteLLM guardrail—keeping all inspection inside
-    the cluster with no external API dependency.
+- **How the Guardrail Service Works (`pre_call` & `post_call`):**
+  - A lightweight Python service inside AKS combines **Microsoft Presidio** (or
+    regex PII detection) with a prompt-injection / toxicity classifier,
+    registered in LiteLLM's `guardrails:` config:
+    - **`pre_call`:** Scans incoming prompts before they reach `vLLM`—masking
+      PII (emails, phone numbers, API tokens) and blocking jailbreak /
+      prompt-injection attempts with an explicit guardrail error.
+    - **`post_call`:** Scores generated model outputs for unsafe/toxic content
+      before returning the response to the agent or user.
 - **Policy-Scoped Guardrails:**
   - Enforce strict PII + injection blocking by default (`default_on: true`) on
     agent virtual keys.
 
-### 4. MCP Gateway, A2A, Teams & Tag-Based Routing
-- **Internal MCP Server (`mcp-infra-tools`):**
-  - Exposes `pgvector_rag_search` (queries `rag_chunks` in PostgreSQL),
-    `cluster_health_summary`, and `spend_summary` behind **LiteLLM's MCP Gateway**
-    with per-key tool allowlists and OTel tracing.
+### 4. MCP Gateway, A2A, Teams, Budgets & Ingress
+- **Internal MCP Server (`mcp-infra-tools`, 3 Tools) + LiteLLM MCP Gateway:**
+  - `mcp-infra-tools` exposes **3 MCP tools** inside `ai-lab`:
+    1. `pgvector_rag_search` — searches `rag_chunks` in PostgreSQL/`pgvector`.
+    2. `cluster_health_summary` — reads sanitized Pod/HPA status in `ai-lab`.
+    3. `spend_summary` — queries PostgreSQL for per-team spend and remaining budget.
+  - Instead of letting agents call `mcp-infra-tools` directly, the server is
+    registered behind **LiteLLM's MCP Gateway**. Agents authenticate to LiteLLM
+    with their virtual key, and LiteLLM enforces **tool-level ACLs** (e.g.,
+    `team-research` can call `pgvector_rag_search`, while `spend_summary` is
+    restricted to `team-platform`), emits OTel spans, and writes audit logs.
 - **A2A Multi-Agent Workflow:**
   - **Planner/Triage Agent** delegates sub-tasks to **Specialist RAG Agent** via
     A2A (`/.well-known/agent.json`), propagating `trace_id` and team budget.
-- **Multi-Team Governance & Tag-Based Routing:**
-  - `team-platform` (`max_budget: $20`, `budget_duration: 30d`) and
-    `team-research` (`max_budget: $5`, `budget_duration: 30d`).
+- **How Agent Budgets Work (`Organization → Team → Virtual Key`):**
+  - Budgets are configured in LiteLLM's PostgreSQL governance layer at the
+    **Team** and **Virtual Key** level (using custom per-token cost entries in
+    `config.yaml` for self-hosted models):
+    - `team-platform` (`max_budget: $20`, `budget_duration: 30d`) → Virtual Key A
+      mounted into the **Triage / Planner Agent**.
+    - `team-research` (`max_budget: $5`, `budget_duration: 30d`) → Virtual Key B
+      mounted into the **Specialist RAG Agent**.
+- **Tag-Based Routing & Fallbacks:**
   - `enable_tag_filtering: true`: `tags: ["fast-only"]` forces `SmolLM2`,
     `tags: ["capable-only"]` forces `Qwen2.5`, and untagged requests use
     `auto_router/complexity_router` + `context_window_fallbacks`.
+- **Kubernetes Ingress (No `port-forward` Required):**
+  - Deploy **NGINX Ingress Controller** with TLS (`cert-manager` or self-signed
+    lab cert) to expose `/` (Planner Agent UI), `/grafana`, `/jaeger`, and
+    `/litellm` over HTTPS instead of manual `kubectl port-forward` sessions.
 
 ## Acceptance Criteria for Implementation
 
