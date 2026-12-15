@@ -44,15 +44,15 @@ Run the entire AI stack inside AKS on CPU nodes:
 ![Scenario 4 Architecture: 100% In-Cluster Open-Weight Models, pgvector, Agents & Observability](architecture.png)
 
 ```text
-Browser -- HTTPS (TLS) --> NGINX Ingress Controller (Azure LoadBalancer)
+Browser -- HTTPS (TLS) --> Istio Ingress Gateway (AKS Istio Add-on + LoadBalancer)
                               |-- /         --> Triage / Planner Agent
                               |-- /grafana  --> Grafana (Single Unified UI)
                               |-- /jaeger   --> Jaeger UI
                               |-- /litellm  --> LiteLLM Admin UI
 
-[System Node Pool]  CoreDNS, metrics-server, Azure CNI (CriticalAddonsOnly)
+[System Node Pool]  CoreDNS, metrics-server, Azure CNI, istiod (CriticalAddonsOnly)
 
-[User Node Pool: Apps, Gateway, Data & Observability]
+[User Node Pool: Apps, Gateway, Data & Observability (Istio mTLS STRICT)]
    Triage / Planner Agent (Team A: $20/30d) -- A2A --> Specialist RAG Agent (Team B: $5/30d)
       |                                                           |
       +-----------------------------+-----------------------------+
@@ -157,10 +157,15 @@ OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_
   - `enable_tag_filtering: true`: `tags: ["fast-only"]` forces `SmolLM2`,
     `tags: ["capable-only"]` forces `Qwen2.5`, and untagged requests use
     `auto_router/complexity_router` + `context_window_fallbacks`.
-- **Kubernetes Ingress (No `port-forward` Required):**
-  - Deploy **NGINX Ingress Controller** with TLS (`cert-manager` or self-signed
-    lab cert) to expose `/` (Planner Agent UI), `/grafana`, `/jaeger`, and
-    `/litellm` over HTTPS instead of manual `kubectl port-forward` sessions.
+- **AKS Istio Add-on & Ingress Gateway (No `port-forward` or NGINX Required):**
+  - Enable the managed **Istio service mesh add-on** on AKS (`az aks mesh enable`)
+    and its external **Istio Ingress Gateway** (`az aks mesh enable-ingress-gateway`),
+    using Istio `Gateway` + `VirtualService` resources to expose `/` (Planner
+    Agent UI), `/grafana`, `/jaeger`, and `/litellm` over HTTPS (TLS).
+  - Enable **strict mTLS** (`PeerAuthentication: STRICT`) inside `ai-lab` and
+    Istio **`AuthorizationPolicy`** (L7 identity-based rules alongside
+    `NetworkPolicy`) so only `litellm`'s `ServiceAccount` can call `vllm-*`
+    and `mcp-infra-tools`.
 
 ## Acceptance Criteria for Implementation
 
@@ -179,5 +184,5 @@ OTel Collector (:4317)       Internal MCP Server     [Model Node Pool: Standard_
 6. **MCP & Team Budget Isolation:** Unauthorized keys are denied restricted MCP
    tools; exhausting `team-research`'s budget blocks its keys without affecting
    `team-platform`.
-7. **Bypass Prevention:** `NetworkPolicy` blocks agent pods from reaching `vllm-*`
-   pods directly.
+7. **Bypass Prevention:** `NetworkPolicy` + Istio `AuthorizationPolicy` (mTLS
+   `STRICT`) block agent pods from reaching `vllm-*` pods directly.
