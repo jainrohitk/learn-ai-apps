@@ -1,6 +1,6 @@
 # Scenario 3 FAQ: Private-Network AI Platform on AKS
 
-20 questions and answers explaining Scenario 3's private networking, keyless authentication, gateway governance, Cosmos DB RAG, context engineering, and prompt caching.
+30 questions and answers explaining Scenario 3's private networking, keyless authentication, gateway governance, Cosmos DB RAG, context engineering, and prompt caching.
 
 ---
 
@@ -98,4 +98,47 @@ Delete the Scenario 3 resource group:
 ```powershell
 az group delete --name rg-ai-scenario-3 --yes --no-wait
 ```
-Because Scenario 3 uses its own VNet, Private Endpoints, Cosmos DB, and AKS cluster in `rg-ai-scenario-3`, deleting that group cleans up all Scenario 3 resources without touching Scenarios 1 or 2.
+Because Scenario 3 uses its own VNet, Private Endpoints, Cosmos DB, and AKS cluster in `rg-ai-scenario-3`, deleting that group cleans up all Scenario 3 resources without touching Scenarios 1 or 2. Note: if you reused an external secondary Foundry (such as `my-ai-foundry-rkj`), re-enable `publicNetworkAccess` on it if you need public access again.
+
+---
+
+## Deep Dive: Virtual Keys, Redis, OIDC & Troubleshooting
+
+### 21. What are Virtual Keys, and how are they different from `LITELLM_MASTER_KEY` and Foundry keys?
+- **Virtual Keys (`app-a-gateway-secret`, `app-b-gateway-secret`):** Gateway-issued tokens stored in PostgreSQL (`LiteLLM_VerificationToken`). Each app sends its own virtual key to LiteLLM, which enforces per-app `rpm_limit`, `max_budget`, and allowed models (`["auto", "embed"]`).
+- **`LITELLM_MASTER_KEY`:** Admin-only key kept in `litellm-db-secret` for calling `/key/generate` and signing in to the LiteLLM Admin UI (`/ui`). Apps never receive it.
+- **Foundry keys:** Not used at all—LiteLLM authenticates to Foundry using Workload Identity (`id-litellm-s3`).
+
+### 22. What does Redis actually do in Scenario 3?
+Because LiteLLM scales across **2–5 HPA pods**, each pod needs a shared, fast in-memory store:
+1. **Shared router state (`usage-based-routing-v2`):** Tracks per-minute TPM/RPM usage per Foundry deployment (`eastus` vs. `swedencentral`) across all LiteLLM pods.
+2. **Shared `429` cooldowns (`cooldown_time: 30`):** If one LiteLLM pod hits a rate limit on `eastus`, all pods immediately shift traffic to `swedencentral` for 30 seconds.
+3. **Gateway response cache (`ttl: 300`):** Caches identical prompt responses for 5 minutes so repeated questions return in milliseconds without calling Foundry.
+
+### 23. How does `usage-based-routing-v2` track Foundry TPM in Redis?
+For each deployment in `model_list` (with `tpm: 50000`), LiteLLM maintains minute-bucketed `tpm` and `rpm` keys in Redis. Before forwarding a request (`enable_pre_call_checks: true`), it selects the healthy deployment with the lowest current usage/most headroom, then increments the counter by `usage.total_tokens` once the response returns.
+
+### 24. How does LiteLLM's OIDC Workload Identity config work without `DefaultAzureCredential`?
+In [k8s/litellm-config.yaml](k8s/litellm-config.yaml), each Azure model sets:
+```yaml
+azure_ad_token: "oidc/file//var/run/secrets/azure/tokens/azure-identity-token"
+```
+AKS Workload Identity projects the pod's federated OIDC token to that file path along with `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`. LiteLLM exchanges that OIDC assertion with Microsoft Entra ID for a `https://cognitiveservices.azure.com/.default` bearer token and caches it until expiry.
+
+### 25. Why doesn't `id-rag-app-s3`'s Cosmos DB role show up in Azure Portal's "Access control (IAM)" blade?
+Cosmos DB uses **SQL data-plane RBAC** (`az cosmosdb sql role assignment`), which is separate from Azure Resource Manager (ARM) IAM. The role `Cosmos DB Built-in Data Contributor` is assigned directly on `cosmos-ais3-95ed75` at the data plane and can be listed with `az cosmosdb sql role assignment list`.
+
+### 26. Why is Cosmos DB in `eastus2` while AKS and the Private Endpoint are in `eastus`?
+If `eastus` has a temporary Cosmos DB Serverless capacity restriction, `deploy.ps1` places the Cosmos account in `eastus2` (`-CosmosLocation eastus2`) while keeping `pe-cosmos-s3` inside `vnet-ai-scenario-3` in `eastus`. Azure Private Link routes traffic privately across regions over the Azure backbone.
+
+### 27. How do I open the LiteLLM Admin UI (`/ui`) to inspect keys, spend, and routing?
+Retrieve `LITELLM_MASTER_KEY` from `litellm-db-secret`, port-forward `service/litellm 4000:4000`, and open `http://127.0.0.1:4000/ui` (username: `admin`). Because `litellm` runs in stateful PostgreSQL mode, the UI shows live virtual keys, budgets, spend logs, and which Foundry region served each call.
+
+### 28. How does `usage-based-routing-v2` affect Azure OpenAI prompt caching (`cached_tokens`)?
+Prompt caches (`cached_tokens`) live **per Foundry deployment**. If `usage-based-routing-v2` alternates traffic between `eastus` and `swedencentral`, a prefix cached in `eastus` won't be warm in `swedencentral` until that region also sees the prefix once—after which both regions cache it independently.
+
+### 29. How can I prove that answers are really coming from Cosmos DB RAG and not model memory?
+Ingest a unique, fictional fact via `POST /ingest` (for example, an internal escalation code), then query `POST /ask` twice: once with `"use_rag": true` (returns the fact with `[source]` citations) and once with `"use_rag": false` (skips Cosmos DB and refuses/states the fact is unknown).
+
+### 30. What happens when `litellm-hpa` scales LiteLLM from 2 to 5 pods?
+Each LiteLLM pod opens a small PostgreSQL connection pool (up to ~10 connections) and shares rate-limit/cooldown/cache state in Redis. Keep `maxReplicas` (`5`) well within PostgreSQL's `max_connections` (`100` by default on `postgres:16-alpine`), and remember that `ClusterIP` load-balances connections across pods.
