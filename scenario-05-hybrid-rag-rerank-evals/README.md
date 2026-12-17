@@ -30,8 +30,11 @@ LLMOps pillars:
    - Run an in-cluster **Eval Runner** against a versioned **Golden Dataset**
      to A/B compare `Vector-Only` vs. `Hybrid + Rerank`.
    - Score **Context Recall**, **Faithfulness (Groundedness)**, and **Answer
-     Relevance** via **LLM-as-a-Judge**, export metrics to **Grafana**, and
-     enforce a **pass/fail quality gate** before promoting prompt/model changes.
+     Relevance** via an **independent open-weight LLM-as-a-Judge**
+     (**`microsoft/Phi-3.5-mini-instruct`**, 3.8B, MIT—different model family
+     from `Qwen2.5`/`SmolLM2` to avoid self-preference bias), export metrics to
+     **Grafana**, and enforce a **pass/fail quality gate** before promoting
+     prompt/model changes.
 
 | Area | Scenario 4 | Scenario 5 |
 | --- | --- | --- |
@@ -59,7 +62,8 @@ Online Path:
 
 Offline / CI Eval Path:
   Golden Dataset --> Eval Runner (A/B: Vector-Only vs Hybrid+Rerank)
-                       |-- Scores Context Recall, Faithfulness (LLM-as-a-Judge), Relevance
+                       |-- Judge: Phi-3.5-mini-instruct (3.8B, independent family)
+                       |-- Scores Context Recall, Faithfulness, Answer Relevance
                        |-- Exports to PostgreSQL + Prometheus -> Grafana Quality Dashboard
                        +-- Enforces Quality Gate (Pass >= 0.80 / Fail)
 ```
@@ -88,10 +92,14 @@ Offline / CI Eval Path:
   - Versioned Q&A pairs covering semantic questions, exact-keyword lookups
     (designed to show where Hybrid+Rerank beats Vector-Only), and unanswerable
     questions (to test hallucination refusal).
-- **Eval Runner (`eval-runner`) & Metrics:**
+- **Eval Runner (`eval-runner`) & Independent Judge (`Phi-3.5-mini-instruct`):**
+  - Uses **`microsoft/Phi-3.5-mini-instruct`** (3.8B, MIT, ungated) rather than
+    `Qwen2.5-0.5B` as the judge so grading has stronger reasoning and zero
+    self-preference bias toward the generator models (`SmolLM2`/`Qwen2.5`), while
+    still fitting in `~8–10 GiB` RAM (`bfloat16`) on a `Standard_D8s_v3` CPU node.
   - **Context Recall:** Did the top-3 retrieved chunks contain the expected
     `[source]` document?
-  - **Faithfulness (Groundedness):** Does an LLM-as-a-Judge (`Qwen2.5`) verify
+  - **Faithfulness (Groundedness):** Does the `Phi-3.5-mini` judge verify
     that every claim in the answer is supported by the retrieved context?
   - **Answer Relevance:** Does the response directly answer the user's prompt?
 - **Quality Gate & Grafana Dashboard:**
