@@ -1,6 +1,6 @@
 # Scenario 4 FAQ: 100% In-Cluster Enterprise AI Platform (AKS + Istio + Open-Weight Models + Agents)
 
-30 questions and answers to help you understand every component, protocol, and design choice in Scenario 4.
+40 questions and answers to help you understand every component, protocol, and design choice in Scenario 4.
 
 ---
 
@@ -146,3 +146,45 @@ Delete the Scenario 4 resource group:
 az group delete --name rg-ai-scenario-4 --yes --no-wait
 ```
 Because all Scenario 4 resources (AKS, Istio, ACR, disks, and LoadBalancer IP) live inside `rg-ai-scenario-4`, deleting it removes everything cleanly.
+
+---
+
+## Deep Dive: Model Weights, Guardrails, Istio & Tuning
+
+### 31. What are "model weights," and how do they differ from the vLLM container image?
+The `vllm/vllm-openai-cpu` container image only contains the **serving engine** (Python/C++ runtime and OpenAI-compatible HTTP server). **Model weights** are the trained numerical parameters (`.safetensors` files + tokenizer/config) downloaded from Hugging Face at startup into `/models` (`HF_HOME`), which vLLM loads into RAM to compute answers.
+
+### 32. Why do the vLLM pods have two `volumeMounts` (`/models` and `/dev/shm`)?
+- **`cache` → `/models` (4 GiB Azure Disk PVC):** Persists downloaded Hugging Face model weights across pod restarts so vLLM doesn't re-download ~1 GB on every restart.
+- **`shm` → `/dev/shm` (1 GiB Memory `emptyDir`):** vLLM's `EngineCore` (`shm_broadcast`) uses POSIX shared memory for fast IPC; Kubernetes defaults `/dev/shm` to 64 MiB, which causes vLLM to crash on startup without this mount.
+
+### 33. What do `VLLM_CPU_KVCACHE_SPACE=1`, `--max-num-seqs=2`, and `--max-model-len=1024` control?
+They bound RAM and concurrency on CPU nodes:
+- `VLLM_CPU_KVCACHE_SPACE=1`: Reserves 1 GiB of RAM per vLLM pod for the attention **KV cache** (stores keys/values for active sequences).
+- `--max-num-seqs=2`: Caps concurrent active inference sequences at 2 so CPU threads aren't thrashing.
+- `--max-model-len=1024`: Caps total input + output tokens per request at 1,024.
+
+### 34. Why do `vllm-capable` and `vllm-fast` set `enableServiceLinks: false`?
+Kubernetes injects `<SERVICE>_PORT` environment variables for every Service in the same namespace. Without `enableServiceLinks: false`, injected variables can conflict with vLLM's own port parsing—while Kubernetes Service DNS (`vllm-fast:8000`) continues working normally.
+
+### 35. What is a "jailbreak" (including "DAN mode"), and how does direct vs. indirect prompt injection differ?
+- **Jailbreak / Direct Prompt Injection:** A user crafts a prompt trying to override system rules (e.g., *"Ignore all previous instructions"* or *"Enter DAN (Do Anything Now) mode"* to bypass safety filters).
+- **Indirect Prompt Injection:** Malicious instructions hidden inside retrieved **RAG documents** (`pgvector`) rather than the user's input—which is why scanning retrieved context in addition to user input is an important defense-in-depth practice.
+
+### 36. Why is `GUARDRAIL_URL` set on `specialist-agent` in `services.yaml` when only `planner-agent` calls `/guardrail/pre` and `/guardrail/post`?
+Both agents share the same container image and environment template in [k8s/services.yaml](k8s/services.yaml), while [services/agents/server.py](services/agents/server.py) currently invokes `call_guardrail` at the entry/exit points inside `handle_planner_ask`. That avoids double-scanning normal requests, though adding a `call_guardrail` check inside `handle_specialist_task` would further protect against direct A2A calls or poisoned RAG chunks.
+
+### 37. How does Redis work in Scenario 4 (`cache: true` and `router_settings`)?
+Because `litellm` runs 2–4 HPA pods, Redis ([k8s/redis.yaml](k8s/redis.yaml)) shares:
+- **Exact-match response cache (`ttl: 300`):** Returns identical repeated prompts in milliseconds without re-running CPU vLLM inference.
+- **Router & rate-limit state:** Tracks per-deployment TPM/RPM usage (`usage-based-routing-v2`), `429`/failure cooldowns (`cooldown_time: 30`), and per-virtual-key RPM counters across all LiteLLM pods.
+
+### 38. How does Istio's `VirtualService` route `/`, `/grafana`, `/jaeger`, and `/litellm` on one IP?
+In [k8s/istio-gateway.yaml](k8s/istio-gateway.yaml), the `ai-platform-gateway` binds ports 80/443 on `aks-istio-ingressgateway-external`, and `ai-platform-routes` evaluates URI prefixes in order (`/grafana` → `grafana:3000`, `/jaeger` → `jaeger:16686`, `/litellm` → `litellm:4000`, and `/` → `planner-agent:8080`).
+
+### 39. What is the difference between W3C `traceparent` and Istio SPIFFE identities?
+- **W3C `traceparent`:** An HTTP header propagated by `planner-agent` and `specialist-agent` so **OpenTelemetry / Jaeger** stitches multi-hop agent, guardrail, MCP, and LiteLLM calls into one distributed trace.
+- **Istio SPIFFE ID (`cluster.local/ns/ai-lab/sa/<name>`):** A cryptographic identity embedded in each pod's mTLS certificate by `istiod` and checked by `AuthorizationPolicy` (e.g., allowing only `sa/litellm` and `sa/mcp-server` to reach `role: model` pods).
+
+### 40. What drives the cost of Scenario 4, and how can I pause or minimize it?
+Unlike Scenario 3 (where Foundry tokens and Cosmos Serverless cost `$0` when idle), Scenario 4's cost is driven almost entirely by **running AKS VMs** (`2 × Standard_D2s_v3` system + `2 × Standard_D2s_v3` user + `1 × Standard_D8s_v3` modelpool), plus the Istio LoadBalancer IP, ACR Basic, and Azure Disk PVCs. Use `az aks stop -g rg-ai-scenario-4 -n aks-ai-scenario-4` when pausing, or `az group delete --name rg-ai-scenario-4 --yes --no-wait` when finished.
