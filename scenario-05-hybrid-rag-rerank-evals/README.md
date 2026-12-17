@@ -1,4 +1,4 @@
-# Scenario 5: Hybrid RAG (BM25 + pgvector + Reranker), Semantic Cache & Automated LLM Evals
+# Scenario 5: Hybrid RAG (Full-Text + pgvector + Reranker), Safe Semantic Cache & Automated LLM Evals
 
 ![Hosting: AKS + Istio](https://img.shields.io/badge/Hosting-AKS_%2B_Istio-326CE5)
 ![Models: open-weight (vLLM CPU)](https://img.shields.io/badge/Models-open--weight_(vLLM_CPU)-1a7f37)
@@ -7,114 +7,228 @@
 ![LLMOps: Automated Evals](https://img.shields.io/badge/LLMOps-Automated_Evals-F46800)
 ![Scope: design](https://img.shields.io/badge/Scope-design-orange)
 
-> Design only. Extends the Scenario 4 in-cluster AKS + open-weight + `pgvector`
-> platform to solve **retrieval accuracy**, **semantic caching**, and
-> **automated LLM quality evaluation (LLM-as-a-Judge)**.
+> Design only. Extends the Scenario 4 cluster (`aks-ai-scenario-4`): in-cluster
+> open-weight models, `pgvector`, Istio, LiteLLM, MCP, and OpenTelemetry.
 
 ## Goal
 
-Scenarios 3 and 4 proved the infrastructure plumbing (private networking,
-governance, MCP, A2A, tracing), but relied on **vector-only search**,
-**exact-match caching**, and **manual testing**. Scenario 5 adds two production
-LLMOps pillars:
+Scenario 4 proved the platform plumbing, but its RAG answers come from
+vector-only search over a few hard-coded paragraphs, and it is tested only with
+HTTP smoke tests. Scenario 5 makes RAG quality **measurable** and **improvable**:
 
-1. **Hybrid RAG + Cross-Encoder Reranking + Semantic Caching:**
-   - Combine **dense vector search** (`pgvector` HNSW) with **sparse keyword
-     search** (PostgreSQL `tsvector` / GIN) using **Reciprocal Rank Fusion (RRF)**
-     so exact error codes, identifiers, and acronyms are never missed.
-   - Re-score top-10 RRF candidates with an in-cluster **Cross-Encoder
-     Reranker** to pass only the top-3 highest-precision chunks to the LLM.
-   - Replace exact-match-only caching with **semantic caching** (returning
-     cached answers for paraphrased questions above a cosine similarity threshold).
-2. **Automated LLM Evals & Quality Gates:**
-   - Run an in-cluster **Eval Runner** against a versioned **Golden Dataset**
-     to A/B compare `Vector-Only` vs. `Hybrid + Rerank`.
-   - Score **Context Recall**, **Faithfulness (Groundedness)**, and **Answer
-     Relevance** via an **independent open-weight LLM-as-a-Judge**
-     (**`microsoft/Phi-3.5-mini-instruct`**, 3.8B, MIT—different model family
-     from `Qwen2.5`/`SmolLM2` to avoid self-preference bias), export metrics to
-     **Grafana**, and enforce a **pass/fail quality gate** before promoting
-     prompt/model changes.
+1. **Ingest a real corpus** with heading-aware chunking and versioned indexes.
+2. **Retrieve with hybrid search** (vector + full-text), fused with RRF and
+   refined by a cross-encoder reranker.
+3. **Cache answers safely** for paraphrased questions without serving wrong or
+   stale answers.
+4. **Evaluate automatically**, separating deterministic retrieval metrics from
+   LLM-judged answer metrics, and block regressions with a quality gate.
 
 | Area | Scenario 4 | Scenario 5 |
 | --- | --- | --- |
-| Retrieval | Dense vector search only (`<=>`) | **Hybrid (`pgvector` + `tsvector` BM25) + RRF** |
-| Filtering | Top-3 raw similarity | **Cross-Encoder Reranker** (Top-10 → Top-3) |
-| Caching | Exact-match Redis cache (`ttl: 300`) | **Semantic Cache** (vector similarity `>= 0.94`) |
-| Testing | Plumbing smoke tests (`HTTP 200/400/429`) | **Automated Evals (Recall, Faithfulness, Relevance) + Quality Gate** |
-| Dashboards | Latency, TTFT, TPM, guardrail blocks | **+ Retrieval Recall, Faithfulness Score, Semantic Cache Hit Rate** |
+| Corpus | 3 hard-coded paragraphs | This repository's scenario READMEs/FAQs, chunked and versioned |
+| Retrieval | Vector-only (`<=>`) | **Vector + Postgres full-text, fused with RRF** |
+| Ranking | Top-3 by vector similarity | **Cross-encoder reranker** (top 10 → top 3, with a score floor) |
+| Caching | Exact-match Redis (`ttl: 300`) | **Semantic cache in `pgvector`**, scoped and versioned |
+| Testing | HTTP smoke tests | **Retrieval metrics + judged answer metrics + regression gate** |
+| Tracing | One span per service call | **Per-stage RAG spans** (cache, dense, sparse, RRF, rerank, generate) |
 
 ## Architecture
 
 ![Scenario 5 Architecture: Hybrid RAG, Reranker, Semantic Cache & Automated Evals](architecture.png)
 
 ```text
-Online Path:
-  User --> RAG API
-             |-- 1. Semantic Cache (embed query -> similarity >= 0.94?)
-             |        |-- Hit  --> Instant cached answer (<50ms)
-             |        +-- Miss --> 2. Hybrid Search (PostgreSQL 16)
-             |                        |-- Dense: pgvector HNSW (bge-small-en-v1.5, 384d)
-             |                        |-- Sparse: tsvector + GIN (exact keywords/codes)
-             |                        +-- Merge via Reciprocal Rank Fusion (Top 10)
-             |                     3. Cross-Encoder Reranker (Top 10 -> Top 3)
-             |                     4. LiteLLM -> vLLM (Qwen2.5 / SmolLM2) -> Cache & Return
+Ingestion (on demand):
+  Repo markdown --> Heading-aware chunker --> TEI embed (bge-small, 384d)
+                --> rag_chunks (pgvector HNSW + tsvector GIN, index_version N)
 
-Offline / CI Eval Path:
-  Golden Dataset --> Eval Runner (A/B: Vector-Only vs Hybrid+Rerank)
-                       |-- Judge: Phi-3.5-mini-instruct (3.8B, independent family)
-                       |-- Scores Context Recall, Faithfulness, Answer Relevance
-                       |-- Exports to PostgreSQL + Prometheus -> Grafana Quality Dashboard
-                       +-- Enforces Quality Gate (Pass >= 0.80 / Fail)
+Online path (Planner -> A2A -> Specialist -> MCP hybrid_rag_search):
+  1. Semantic cache lookup  (same team + same index_version + similarity + term check)
+       hit  --> return cached answer
+       miss --> 2. Dense search (pgvector, top 20)  +  Sparse search (full-text, top 20)
+                3. Reciprocal Rank Fusion          --> top 10
+                4. Reranker (TEI /rerank)           --> top 3, drop below score floor
+                5. Guardrail scan of chunks         --> block indirect prompt injection
+                6. LiteLLM --> vLLM (Qwen2.5 / SmolLM2) --> answer with [source] citations
+                7. Post-call guardrail --> store in semantic cache --> return
+
+Evaluation (Kubernetes Job, run-evals.ps1):
+  Phase 1: generators up    --> run golden dataset, store answers + retrieved chunk IDs
+  Phase 2: generators to 0  --> Phi-3.5-mini judge up --> score answers --> judge to 0
+  Phase 3: compare to baseline run --> PASS / FAIL --> PostgreSQL + Prometheus --> Grafana
 ```
 
-## Two Core Pillars
+## 1. Ingestion & Index Versioning
 
-### 1. Hybrid RAG, Cross-Encoder Reranking & Semantic Cache
-- **Why Vector-Only Fails:** Pure embedding search can miss exact error codes
-  (e.g., `AADSTS700016`, `HTTP 429`), environment variables (`VLLM_CPU_KVCACHE_SPACE`),
-  or resource names (`pe-cosmos-s3`). Adding PostgreSQL `tsvector` + `GIN`
-  keyword search and fusing rankings with **Reciprocal Rank Fusion (RRF)** gives
-  both semantic understanding and exact-match recall.
-- **Cross-Encoder Reranker (`reranker` service):**
-  - Bi-encoders (`bge-small-en-v1.5`) embed query and chunk separately (fast,
-    approximate). A Cross-Encoder (`BAAI/bge-reranker-base` or
-    `cross-encoder/ms-marco-MiniLM-L-6-v2` on CPU) reads `(query, chunk)`
-    together to produce accurate relevance scores, filtering out noisy chunks
-    before LLM generation.
-- **Semantic Cache (`semantic_cache`):**
-  - Embeds incoming questions and checks cached `(query_embedding, answer)`
-    entries. If `cosine_similarity >= 0.94`, returns the cached response
-    immediately—saving CPU inference time even for rephrased questions.
+Retrieval quality depends heavily on what is indexed and how it is split.
 
-### 2. Automated LLM Evals & Quality Gates
-- **Golden Dataset (`eval_dataset`):**
-  - Versioned Q&A pairs covering semantic questions, exact-keyword lookups
-    (designed to show where Hybrid+Rerank beats Vector-Only), and unanswerable
-    questions (to test hallucination refusal).
-- **Eval Runner (`eval-runner`) & Independent Judge (`Phi-3.5-mini-instruct`):**
-  - Uses **`microsoft/Phi-3.5-mini-instruct`** (3.8B, MIT, ungated) rather than
-    `Qwen2.5-0.5B` as the judge so grading has stronger reasoning and zero
-    self-preference bias toward the generator models (`SmolLM2`/`Qwen2.5`), while
-    still fitting in `~8–10 GiB` RAM (`bfloat16`) on a `Standard_D8s_v3` CPU node.
-  - **Context Recall:** Did the top-3 retrieved chunks contain the expected
-    `[source]` document?
-  - **Faithfulness (Groundedness):** Does the `Phi-3.5-mini` judge verify
-    that every claim in the answer is supported by the retrieved context?
-  - **Answer Relevance:** Does the response directly answer the user's prompt?
-- **Quality Gate & Grafana Dashboard:**
-  - Exposes `eval_context_recall`, `eval_faithfulness_score`,
-    `eval_relevance_score`, and `semantic_cache_hits_total` to Prometheus/Grafana,
-    and fails the eval job (`exit 1`) if scores fall below threshold (`0.80`).
+- **Corpus:** This repository's scenario READMEs and FAQs. They contain both
+  conceptual explanations and exact identifiers (`AADSTS700016`,
+  `VLLM_CPU_KVCACHE_SPACE`, `pe-cosmos-s3`), which makes the vector-vs-hybrid
+  comparison meaningful.
+- **Chunking:** Split on markdown headings, then into ~300-token chunks with
+  ~50-token overlap. `bge-small-en-v1.5` truncates at 512 tokens, so larger
+  chunks would silently lose content.
+- **Chunk metadata:** `doc_path`, `heading_path`, `chunk_index`,
+  `content_hash`, `doc_version`, `embedding_model`, `index_version`, and
+  `allowed_teams`.
+- **Incremental updates:** Unchanged chunks (same `content_hash`) are skipped;
+  chunks from deleted or edited sections are removed.
+- **Index versioning:** Changing the chunking, embedding model, or HNSW settings
+  builds a new `index_version` alongside the old one. Queries read only the
+  active version, so old and new vectors are never mixed, and switching
+  versions also invalidates the semantic cache.
 
-## Acceptance Criteria for Implementation
+## 2. Hybrid Retrieval & Reranking
 
-1. **Hybrid beats Vector-Only:** On exact-code/keyword queries in the golden
-   dataset, `Hybrid + Rerank` achieves higher Context Recall than `Vector-Only`.
-2. **Reranker precision:** Cross-Encoder reranking promotes the ground-truth
-   chunk into the top-3 passed to the LLM and logs rerank scores/latency.
-3. **Semantic Cache hit:** Asking a paraphrased version of a previously answered
-   question returns a semantic cache hit (`<100ms`, zero vLLM inference).
-4. **Automated Eval & Quality Gate:** Running the eval suite produces scored
-   `Recall`, `Faithfulness`, and `Relevance` results in PostgreSQL/Grafana, and
-   deliberately degrading context/prompting triggers a Quality Gate failure.
+- **Why vector-only fails:** Embeddings capture meaning but blur exact tokens.
+  A query for `AADSTS700016` can retrieve generically similar authentication
+  text instead of the chunk containing that exact code.
+- **Dense search:** `pgvector` HNSW (`m=16`, `ef_construction=64`,
+  `ef_search` tunable), top 20.
+- **Sparse search:** PostgreSQL full-text search, using a generated `tsvector`
+  column with a GIN index, `websearch_to_tsquery`, and `ts_rank_cd`, top 20.
+  - This is **not BM25**. `ts_rank_cd` lacks BM25's IDF weighting and
+    term-frequency saturation. It still provides exact-token matching, which is
+    what hybrid search needs here. True BM25 is available through ParadeDB
+    `pg_search` as an optional upgrade.
+- **Reciprocal Rank Fusion (RRF):** `score = Σ 1 / (60 + rank)` across both
+  lists. RRF uses ranks rather than raw scores, so incompatible score scales
+  (cosine distance vs. text rank) do not need normalizing.
+- **Cross-encoder reranker:** A second TEI deployment serves
+  `BAAI/bge-reranker-base` through TEI's `/rerank` endpoint. It reads each
+  (query, chunk) pair together and re-scores the top 10 down to the top 3.
+- **Score floor:** If no chunk clears the minimum rerank score, the agent
+  answers "I don't know" instead of generating from weak context. This is what
+  makes refusals on unanswerable questions measurable.
+- **Team filtering:** Both searches filter on `allowed_teams`, so a team only
+  retrieves documents it is allowed to see.
+
+## 3. Safe Semantic Cache
+
+A semantic cache returns a stored answer for a *similar* question. Similar is
+not the same as equivalent, so the cache needs safeguards.
+
+- **Storage:** A `semantic_cache` table in `pgvector`. The Scenario 4 Redis
+  image (`redis:7-alpine`) has no vector search; Redis remains in use for
+  LiteLLM rate limits and exact-match caching.
+- **Lookup conditions:** A cached answer is returned only when all of these hold:
+  1. Same `team_id` (prevents cross-team leakage).
+  2. Same active `index_version` (prevents stale answers after re-ingestion).
+  3. Cosine similarity at or above a threshold calibrated on the eval
+     dataset (starting at `0.95`).
+  4. No conflicting key terms: differing numbers, error codes, or
+     opposites such as `enable`/`disable` force a miss. Embeddings often rate
+     "How do I enable X?" and "How do I disable X?" as near-identical.
+- **Writes:** Only answers that passed the post-call guardrail and include
+  valid citations are cached, with a 24-hour expiry.
+- **Metrics:** Cache hits, misses, and false hits (measured during evals).
+
+## 4. Automated Evaluation & Quality Gate
+
+### Golden dataset
+About 60 versioned cases in `evals/golden.jsonl`, written against the ingested
+corpus:
+
+| Type | Count | Tests |
+| --- | --- | --- |
+| Conceptual questions | 20 | Semantic retrieval and answer quality |
+| Exact-identifier questions | 15 | Where hybrid search should beat vector-only |
+| Unanswerable questions | 10 | Correct refusal instead of hallucination |
+| Cache pairs (paraphrase / near-miss) | 15 | Cache hits when equivalent, misses when not |
+
+Each case lists its expected source chunks or documents, so retrieval can be
+scored without an LLM.
+
+### Metrics
+**Retrieval metrics (deterministic, no LLM):** compare vector-only, full-text
+only, hybrid, and hybrid + rerank on the same queries.
+- **Recall@3:** Was an expected chunk among the 3 passed to the model?
+- **MRR@10:** How high was the first relevant chunk ranked?
+- **nDCG@10:** How well was the whole ranking ordered?
+
+**Answer metrics:**
+- **Faithfulness (judged):** Is every claim supported by the retrieved chunks?
+- **Answer relevance (judged):** Does the answer address the question?
+- **Citation accuracy (deterministic):** Does every cited `[source]` exist in
+  the retrieved set?
+- **Refusal accuracy (deterministic):** Did unanswerable questions get
+  "I don't know" and answerable ones get answers?
+- **Cache safety (deterministic):** Paraphrase pairs hit; near-miss pairs must
+  never hit.
+
+### Judge: `microsoft/Phi-3.5-mini-instruct`
+- A 3.8B, MIT-licensed model from a different family than the generators
+  (`Qwen2.5`, `SmolLM2`). This **reduces** self-preference bias but does not
+  eliminate it, and a small judge can still be wrong.
+- Runs with temperature 0 and must return JSON (`score`, `reason`).
+- **Calibration:** About 20 answers are labeled by hand. The judge's scores are
+  trusted for gating only if it agrees with those labels at least 80% of the
+  time. Otherwise, judged metrics are reported but do not block.
+
+### Running on a 20-vCPU subscription
+The model node is already 85% CPU-requested, and the subscription uses 16 of
+20 vCPUs, so the judge cannot run alongside the generators. `run-evals.ps1`
+runs evals as a Kubernetes Job in phases:
+1. **Generate:** With generators running, answer every golden question and
+   store answers, retrieved chunk IDs, and scores.
+2. **Judge:** Scale `vllm-capable` and `vllm-fast` to 0, start the judge,
+   score stored answers, then scale the judge to 0.
+3. **Restore and report:** Scale generators back up, compute the gate, and
+   publish results.
+
+Generation is paused during phase 2. This trades availability for zero extra
+cost, which suits a lab but not a production cluster.
+
+### Quality gate
+- **Config fingerprint:** Every run records the prompt version, generator
+  model, embedding model, reranker, `index_version`, chunking settings, cache
+  threshold, and dataset version, so results can be reproduced and compared.
+- **Baseline comparison:** A run fails if any metric drops more than 0.05 from
+  the last accepted baseline. With about 60 cases, a fixed absolute threshold
+  alone would be too noisy.
+- **Hard floors:** Refusal accuracy ≥ 0.90, citation accuracy ≥ 0.95, and
+  **zero** cache false hits.
+- **Output:** Per-case results in PostgreSQL (`eval_runs`, `eval_results`),
+  summary metrics in Prometheus, and trends in Grafana.
+
+## 5. Integration with Scenario 4
+
+- **MCP tool:** Add `hybrid_rag_search` to `mcp-infra-tools`. Keep
+  `pgvector_rag_search` as the vector-only baseline for comparison.
+- **Indirect prompt injection:** The Specialist Agent sends retrieved chunks
+  through the guardrail before generation, closing the Scenario 4 gap where
+  only the Planner's user input was scanned.
+- **Tracing:** OpenTelemetry spans for `rag.cache_lookup`, `rag.dense`,
+  `rag.sparse`, `rag.rrf`, `rag.rerank`, and `llm.generate`. Spans record chunk
+  IDs and scores, not chunk text.
+- **Istio:** `AuthorizationPolicy` allows the reranker to be called only by
+  `mcp-server`, and the judge only by `eval-runner`.
+
+## Acceptance Criteria
+
+1. **Ingestion:** Re-running ingestion on unchanged files writes zero new
+   chunks; editing one section re-embeds only that section's chunks.
+2. **Hybrid beats vector-only:** On exact-identifier questions, hybrid + rerank
+   has higher Recall@3 than vector-only.
+3. **Reranker adds value:** Hybrid + rerank has higher MRR@10 than hybrid
+   without reranking.
+4. **Refusals:** Unanswerable questions return "I don't know" with refusal
+   accuracy ≥ 0.90.
+5. **Cache safety:** Paraphrase pairs hit the cache; near-miss pairs and
+   requests from a different team never hit.
+6. **Judge calibration:** Agreement with hand labels is reported, and judged
+   metrics gate only if agreement is ≥ 80%.
+7. **Quality gate:** Deliberately degrading the system (for example, disabling
+   reranking or the score floor) causes the gate to fail.
+8. **Tracing:** A Jaeger trace shows separate spans for each RAG stage.
+
+## Out of Scope (Future Scenarios)
+
+- **Production feedback loop:** User ratings and sampling of production traces
+  into new eval cases.
+- **Query rewriting / multi-query retrieval:** Adds an extra LLM call per
+  request, which is costly on CPU.
+- **True BM25:** ParadeDB `pg_search`.
+- **CI system integration:** Triggering `run-evals.ps1` from GitHub Actions on
+  pull requests.
